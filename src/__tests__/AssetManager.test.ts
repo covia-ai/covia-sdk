@@ -240,6 +240,17 @@ describe('AssetManager.listMine', () => {
     const [url] = mockFetch.mock.calls[0];
     expect(url).toBe('https://v/api/v1/assets?scope=own&offset=5&limit=10');
   });
+
+  it('asks for each asset\'s metadata with expand: metadata', async () => {
+    const item = { id: 'a1', ref: 'did:key:zMe/a/a1', name: 'Mine', metadata: { name: 'Mine', content: { contentType: 'text/plain' } } };
+    mockJsonOnce({ items: [item], total: 1, offset: 0, limit: 100 });
+    const result = await am.listMine({ expand: 'metadata' });
+
+    const [url] = mockFetch.mock.calls[0];
+    expect(url).toBe('https://v/api/v1/assets?scope=own&offset=0&expand=metadata');
+    expect(result.items[0].metadata.content).toEqual({ contentType: 'text/plain' });
+    expect(result.items[0].ref).toBe('did:key:zMe/a/a1');
+  });
 });
 
 // The canonical any-ref content endpoint (covia#368, covia-sdk#29) — not the
