@@ -4,6 +4,18 @@ All notable changes to `@covia/covia-sdk` are documented here. The format is
 based on [Keep a Changelog](https://keepachangelog.com/); this package follows
 its own SemVer track (independent of the venue/platform version).
 
+## 1.32.0
+
+### Added
+
+- `assets.listMine({ expand: 'metadata' })` returns each of the caller's own
+  assets with its metadata (`ExpandedMyAssetList`), so a caller can tell a
+  content artifact from a reference without reading each one. Needs covia
+  0.13 (covia#796); older venues ignore it and return summaries only.
+- `AssetSummary.ref`: the asset's full address, `<caller DID>/a/<hash>`, which
+  the venue already returned. Pass it, not the bare `id`, to `get()` or
+  `getContent()`.
+
 ## 1.31.0
 
 ### Fixed
