@@ -274,14 +274,32 @@ export interface ExpandedAssetList {
 // pin) — a separate bucket from the venue-wide catalog AssetList reads, so
 // items carry a name/type/description summary rather than bare id strings.
 export interface AssetSummary {
+  /** The content hash, bare hex. */
   id: string;
+  /**
+   * The asset's full address, `<caller DID>/a/<hash>`: what to pass to
+   * `get()` or `getContent()`. A bare hash would be read as the venue's own.
+   */
+  ref?: string;
   name?: string;
   type?: string;
   description?: string;
 }
 
+/** An own-asset summary with its metadata, from `listMine({ expand: 'metadata' })`. */
+export interface ExpandedAssetSummary extends AssetSummary {
+  metadata: AssetMetadata;
+}
+
 export interface MyAssetList {
   items: AssetSummary[];
+  total: number;
+  offset: number;
+  limit: number;
+}
+
+export interface ExpandedMyAssetList {
+  items: ExpandedAssetSummary[];
   total: number;
   offset: number;
   limit: number;

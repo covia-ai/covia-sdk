@@ -1,4 +1,4 @@
-import { AssetMetadata, AssetID, AssetListOptions, CatalogListOptions, AssetList, ExpandedAssetList, MyAssetList, ContentHashResult, NotFoundError, AssetNotFoundError, AssetPinResult, OperationRunner, VenueInterface } from './types';
+import { AssetMetadata, AssetID, AssetListOptions, CatalogListOptions, AssetList, ExpandedAssetList, MyAssetList, ExpandedMyAssetList, ContentHashResult, NotFoundError, AssetNotFoundError, AssetPinResult, OperationRunner, VenueInterface } from './types';
 import { assetHash } from './did';
 import { getAssetMetadataStore, persistentCacheKey } from './asset-cache';
 import { Asset } from './Asset';
@@ -118,16 +118,25 @@ export class AssetManager {
    * List the authenticated caller's own assets — the per-user a/ namespace
    * populated by `store`/`pin`, distinct from the venue-wide catalog `list()`
    * reads. Job-free (a plain GET, not an operation invocation).
-   * @param options - Pagination options (offset, limit)
+   * Each item's `ref` is its full address, `<caller DID>/a/<hash>`.
+   * @param options - Pagination options (offset, limit). Pass
+   * `{ expand: 'metadata' }` to get each item's metadata too, so a caller can
+   * tell a content artifact from a reference without reading each asset
+   * (covia 0.13; older venues ignore it and return summaries only).
    */
-  async listMine(options: AssetListOptions = {}): Promise<MyAssetList> {
+  async listMine(options: AssetListOptions & { expand: 'metadata' }): Promise<ExpandedMyAssetList>;
+  async listMine(options?: AssetListOptions): Promise<MyAssetList>;
+  async listMine(options: AssetListOptions = {}): Promise<MyAssetList | ExpandedMyAssetList> {
     const params = new URLSearchParams();
     params.set('scope', 'own');
     params.set('offset', String(options.offset ?? 0));
     if (options.limit !== undefined) {
       params.set('limit', String(options.limit));
     }
-    return venueJson<MyAssetList>(
+    if (options.expand !== undefined) {
+      params.set('expand', options.expand);
+    }
+    return venueJson<MyAssetList | ExpandedMyAssetList>(
       this.venue,
       `/api/v1/assets?${params.toString()}`,
       { contentType: null },
