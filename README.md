@@ -121,6 +121,22 @@ const result = await venue.operations.run("v/ops/schema/infer", {
 }, { private: true });
 ```
 
+#### Secret outputs
+
+Plain `run()` reads the result from the job record, where fields an operation
+declares in `secretFields` show as `"HIDDEN"`. Pass `{ direct: true }` to get
+the venue's direct answer from `POST /api/v1/run`, which carries them once:
+
+```typescript
+const { token } = await venue.operations.run("v/ops/mcp/create-token", {
+  name: "claude-demo",
+  tools: ["v/test/ops/echo"],
+}, { direct: true });
+```
+
+A direct or private run keeps the HTTP request open until the operation
+finishes, and a failure throws `GridError` with the venue's status and message.
+
 ### Job Lifecycle
 
 ```typescript
