@@ -22,8 +22,18 @@ export interface VenueConstructor {
 
 export interface InvokeOptions {
   ucans?: string[];
-  /** Execute this run as a memory-only private job. Only supported by `run()`. */
+  /**
+   * Execute this run as a memory-only private job, through `POST /api/v1/run`
+   * (the venue must enable private jobs). Only supported by `run()`.
+   */
   private?: boolean;
+  /**
+   * Have `run()` call `POST /api/v1/run`, which answers with the operation's
+   * result instead of a Job. The venue may still record a job, but the answer
+   * carries the operation's `secretFields` in plain text (e.g. a new token's
+   * bearer), where the job record shows `"HIDDEN"`. Ignored by `invoke()`.
+   */
+  direct?: boolean;
 }
 
 /**

@@ -1,30 +1,35 @@
 import { Venue } from '../Venue';
-import { CoviaError, GridError, JobFailedError } from '../types';
+import { CoviaError, GridError } from '../types';
 
-// Private-jobs mode (covia #192): connection-level setPrivate(true) switches
-// run() to the invoke wait-window flow (a completed private job is forgotten,
-// so polling cannot collect it); invoke() fails loudly. Deterministic — the
-// mocked invoke responds with a terminal record, so nothing polls or sleeps.
+// run() through POST /api/v1/run (covia #316, covia-sdk #150): private
+// execution (covia #192) and `direct` runs answer with the result itself.
+// /invoke always creates a durable Job and rejects `private`. Deterministic:
+// the mocked venue answers at once, so nothing polls or sleeps.
 
 const mockFetch = jest.fn();
 global.fetch = mockFetch as any;
 
+const ok = (body: any) => ({ ok: true, status: 200, headers: { get: () => null }, json: () => Promise.resolve(body) });
+const err = (status: number, body: any = {}) => ({ ok: false, status, headers: { get: () => null }, json: () => Promise.resolve(body) });
+
 function venueWith(response: any) {
   mockFetch.mockReset();
-  mockFetch.mockResolvedValue({ ok: true, status: 200, headers: { get: () => null }, json: () => Promise.resolve(response) });
+  mockFetch.mockResolvedValue(ok(response));
   const v = new Venue({ baseUrl: 'https://venue.example', venueId: 'did:key:zV', name: 't' });
   return v;
 }
 
+const url = (i = 0) => mockFetch.mock.calls[i][0];
+const body = (i = 0) => JSON.parse(mockFetch.mock.calls[i][1].body);
+
 describe('private-jobs mode', () => {
   it('can be selected per run without mutating the venue', async () => {
-    const v = venueWith({ id: 'j1', status: 'COMPLETE', output: { answer: 42 } });
+    const v = venueWith({ answer: 42 });
     const out = await v.operations.run<{ answer: number }>('v/test/ops/echo', { x: 1 }, { private: true });
     expect(out.answer).toBe(42);
     expect(v.privateJobs).toBe(false);
-    const body = JSON.parse(mockFetch.mock.calls[0][1].body);
-    expect(body.private).toBe(true);
-    expect(body.wait).toBe(true);
+    expect(url()).toBe('https://venue.example/api/v1/run');
+    expect(body()).toEqual({ operation: 'v/test/ops/echo', input: { x: 1 }, private: true });
   });
 
   it('rejects per-invocation private mode before making a request', async () => {
@@ -33,21 +38,30 @@ describe('private-jobs mode', () => {
     expect(mockFetch).not.toHaveBeenCalled();
   });
 
-  it('run() sends private+wait and returns the terminal output without polling', async () => {
-    const v = venueWith({ id: 'j1', status: 'COMPLETE', output: { answer: 42 } });
+  it('run() under setPrivate(true) posts once to /api/v1/run and returns the answer', async () => {
+    const v = venueWith({ answer: 42 });
     v.setPrivate(true);
     const out = await v.operations.run<any>('v/test/ops/echo', { x: 1 });
     expect(out.answer).toBe(42);
-    expect(mockFetch).toHaveBeenCalledTimes(1);          // ONE request — no polling
-    const body = JSON.parse(mockFetch.mock.calls[0][1].body);
-    expect(body.private).toBe(true);
-    expect(body.wait).toBe(true);
+    expect(mockFetch).toHaveBeenCalledTimes(1);          // ONE request, no polling
+    expect(url()).toBe('https://venue.example/api/v1/run');
+    expect(body().private).toBe(true);
+    expect(body().wait).toBeUndefined();                 // /run has no wait window
   });
 
-  it('run() throws JobFailedError on a terminal failure', async () => {
-    const v = venueWith({ id: 'j1', status: 'FAILED', output: { error: 'boom' } });
-    v.setPrivate(true);
-    await expect(v.operations.run('v/test/ops/fail', {})).rejects.toBeInstanceOf(JobFailedError);
+  it('passes ucans through on a private run', async () => {
+    const v = venueWith({});
+    await v.operations.run('v/test/ops/echo', {}, { private: true, ucans: ['u1'] });
+    expect(body().ucans).toEqual(['u1']);
+  });
+
+  it('surfaces a failed private run as the venue answered it', async () => {
+    mockFetch.mockReset();
+    mockFetch.mockResolvedValue(err(400, { error: 'Error running operation: boom' }));
+    const v = new Venue({ baseUrl: 'https://venue.example', venueId: 'did:key:zV', name: 't' });
+    const run = v.operations.run('v/test/ops/fail', {}, { private: true });
+    await expect(run).rejects.toBeInstanceOf(GridError);
+    await expect(run).rejects.toThrow(/boom/);
   });
 
   it('invoke() under private mode fails loudly', async () => {
@@ -64,9 +78,8 @@ describe('private-jobs mode', () => {
     v.setPrivate(true);
     const out = await v.operations.run<any>('v/test/ops/echo', { x: 1 }, { private: false });
     expect(out.answer).toBe(7);
-    const body = JSON.parse(mockFetch.mock.calls[0][1].body);
-    expect(body.private).toBeUndefined();                // took the normal invoke path
-    expect(body.wait).toBeUndefined();
+    expect(url()).toBe('https://venue.example/api/v1/invoke');  // took the normal invoke path
+    expect(body().private).toBeUndefined();
   });
 
   it('invoke() honours a per-call { private: false } opt-out under private mode', async () => {
@@ -88,50 +101,33 @@ describe('private-jobs mode', () => {
     v.setPrivate(false);
     const job = await v.operations.invoke('v/test/ops/echo', {});
     expect(job.id).toBe('j1');
-    const body = JSON.parse(mockFetch.mock.calls[0][1].body);
-    expect(body.private).toBeUndefined();
+    expect(body().private).toBeUndefined();
   });
 });
 
-// A private job still running when the invoke wait window closes: run() falls
-// back to polling while the record lives. Each case is one invoke + one poll
-// (a single 300ms backoff sleep).
-describe('private run outliving the wait window', () => {
-  function venueWithSequence(...responses: any[]) {
-    mockFetch.mockReset();
-    for (const r of responses) mockFetch.mockResolvedValueOnce(r);
-    return new Venue({ baseUrl: 'https://venue.example', venueId: 'did:key:zV', name: 't' });
-  }
-  const ok = (body: any) => ({ ok: true, status: 200, headers: { get: () => null }, json: () => Promise.resolve(body) });
-  const err = (status: number, body: any = {}) => ({ ok: false, status, headers: { get: () => null }, json: () => Promise.resolve(body) });
-  const started = ok({ id: 'j1', status: 'STARTED' });
-
-  it('polls the job and returns its output once it completes', async () => {
-    const v = venueWithSequence(started, ok({ id: 'j1', status: 'COMPLETE', output: { answer: 42 } }));
-    const out = await v.operations.run<any>('v/test/ops/slow', {}, { private: true });
-    expect(out.answer).toBe(42);
-    expect(mockFetch).toHaveBeenCalledTimes(2);
-    expect(mockFetch.mock.calls[1][0]).toBe('https://venue.example/api/v1/jobs/j1');
+describe('direct run', () => {
+  it('returns secretFields outputs that the job record would hide', async () => {
+    // The /run answer carries a new token's bearer in plain text; the same
+    // run through /invoke reads it back from the job record as "HIDDEN".
+    const v = venueWith({ id: 'tok1', token: 'cvt_secret' });
+    const out = await v.operations.run<any>('v/ops/mcp/create-token', { name: 'x' }, { direct: true });
+    expect(out.token).toBe('cvt_secret');
+    expect(url()).toBe('https://venue.example/api/v1/run');
+    expect(body()).toEqual({ operation: 'v/ops/mcp/create-token', input: { name: 'x' } });
   });
 
-  it('reports a record that vanished mid-poll as completed-while-unobserved', async () => {
-    const v = venueWithSequence(started, err(404, { error: 'Job not found' }));
-    const run = v.operations.run('v/test/ops/slow', {}, { private: true });
-    await expect(run).rejects.toBeInstanceOf(CoviaError);
-    await expect(run).rejects.toThrow(/completed while unobserved/);
+  it('stays non-private unless private is asked for', async () => {
+    const v = venueWith({});
+    await v.operations.run('v/test/ops/echo', {}, { direct: true, ucans: ['u1'] });
+    expect(body().private).toBeUndefined();
+    expect(body().ucans).toEqual(['u1']);
   });
 
-  it('surfaces a job that failed after the wait window as JobFailedError', async () => {
-    const v = venueWithSequence(started, ok({ id: 'j1', status: 'FAILED', error: 'boom' }));
-    await expect(v.operations.run('v/test/ops/slow', {}, { private: true }))
-      .rejects.toBeInstanceOf(JobFailedError);
-  });
-
-  it('propagates a transport error during polling as itself, not as unobserved', async () => {
-    const v = venueWithSequence(started, err(500, { error: 'venue exploded' }));
-    const run = v.operations.run('v/test/ops/slow', {}, { private: true });
-    await expect(run).rejects.toBeInstanceOf(GridError);
-    await expect(run).rejects.not.toThrow(/unobserved/);
+  it('plain run() still invokes a Job', async () => {
+    const v = venueWith({ id: 'j1', status: 'COMPLETE', output: { token: 'HIDDEN' } });
+    const out = await v.operations.run<any>('v/ops/mcp/create-token', { name: 'x' });
+    expect(out.token).toBe('HIDDEN');
+    expect(url()).toBe('https://venue.example/api/v1/invoke');
   });
 });
 

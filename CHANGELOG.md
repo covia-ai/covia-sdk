@@ -4,6 +4,25 @@ All notable changes to `@covia/covia-sdk` are documented here. The format is
 based on [Keep a Changelog](https://keepachangelog.com/); this package follows
 its own SemVer track (independent of the venue/platform version).
 
+## 1.31.0
+
+### Fixed
+
+- `run(op, input, { private: true })` and `setPrivate(true)` work again
+  (#150). They posted `private: true` to `/api/v1/invoke`, which venues from
+  0.12 reject with 400 ("invoke always creates a durable Job"). They now call
+  `POST /api/v1/run`. A failed private run throws the venue's `GridError` (400
+  for the operation's own failure) instead of `JobFailedError`, since `/run`
+  answers with no job record.
+
+### Added
+
+- `InvokeOptions.direct`: `run(op, input, { direct: true })` calls
+  `POST /api/v1/run` and returns the operation's answer, including the
+  fields it declares in `secretFields`, such as the bearer from
+  `v/ops/mcp/create-token` or `v/ops/token/create`. Plain `run()` still
+  reads the result from the job record, where those fields show as `"HIDDEN"`.
+
 ## 1.30.0
 
 Updates for Covia venue 0.12 (#139).

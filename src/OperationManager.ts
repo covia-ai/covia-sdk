@@ -1,5 +1,4 @@
-import { OperationInfo, InvokeOptions, JobMetadata, VenueInterface, CoviaError, JobFailedError, NotFoundError, RunStatus } from './types';
-import { isJobComplete, isJobFinished } from './Utils';
+import { OperationInfo, InvokeOptions, JobMetadata, VenueInterface, CoviaError } from './types';
 import { Job } from './Job';
 import { venueJson, VenueRequestContext } from './VenueTransport';
 
@@ -27,59 +26,47 @@ export class OperationManager {
 
   /**
    * Execute an operation and wait for the result
+   *
+   * By default this invokes a Job and polls it, so the result is read back from
+   * the job record: an output field the operation declares in `secretFields`
+   * comes back as `"HIDDEN"`. Pass `{ direct: true }` (or `{ private: true }`)
+   * to use the venue's result-oriented `POST /api/v1/run` instead, which
+   * answers with the result itself, secret fields included.
+   *
    * @param assetId - Operation asset ID or named operation
    * @param input - Operation input parameters
-   * @param options - Execution options (e.g., ucans or private execution)
+   * @param options - Execution options (ucans, direct or private execution)
+   * @throws {JobFailedError} On the default (Job) path, when the job fails.
+   * @throws {GridError} On the direct path, when the venue refuses the run or
+   *   the operation fails: the status and message are the venue's answer.
    */
   async run<T = unknown>(assetId: string, input?: unknown, options?: InvokeOptions): Promise<T> {
-    if (options?.private ?? this.venue.privateJobs) {
-      return this._runPrivate<T>(assetId, input, options);
+    const privateJob = options?.private ?? this.venue.privateJobs ?? false;
+    if (privateJob || options?.direct) {
+      return this._runDirect<T>(assetId, input, options, privateJob);
     }
     const job = await this.invoke(assetId, input, options);
     return (await job.result()) as T;
   }
 
   /**
-   * Private-mode execution (covia #192): a memory-only job whose result is
-   * collected through the invoke `wait` window — a completed private job is
-   * immediately forgotten by the venue, so polling cannot be used. If the
-   * operation outlives the venue's wait cap, polling continues while the job
-   * runs; a job that completes between polls is unobservable and surfaces as
-   * a clear error rather than a confusing 404.
+   * Result-oriented execution through `POST /api/v1/run` (covia #316). The
+   * request stays open until the operation finishes and the response body is
+   * the operation's output. `/invoke` always creates a durable Job and rejects
+   * `private`, so private execution (covia #192) goes through here too: the
+   * venue then uses a transient job with no ID to poll or recover.
    */
-  private async _runPrivate<T>(assetId: string, input?: unknown, options?: InvokeOptions): Promise<T> {
+  private async _runDirect<T>(assetId: string, input: unknown, options: InvokeOptions | undefined, privateJob: boolean): Promise<T> {
     const payload: Record<string, unknown> = {
       operation: assetId,
       input: input,
-      private: true,
-      wait: true,
     };
+    if (privateJob) payload.private = true;
     if (options?.ucans) payload.ucans = options.ucans;
-    const rec = await venueJson<JobMetadata>(this.venue, '/api/v1/invoke', {
+    return venueJson<T>(this.venue, '/api/v1/run', {
       method: 'POST',
       body: JSON.stringify(payload),
     });
-    // Terminality is decided from the invoke response — a private job's
-    // record only exists there, never via polling.
-    const status = rec.status as RunStatus;
-    if (isJobComplete(status)) return rec.output as T;
-    if (isJobFinished(status)) {
-      throw new JobFailedError(rec);
-    }
-    // Wait window expired with the job still running — poll while it lives.
-    try {
-      const job = new Job(rec.id ?? '', this.venue as unknown as VenueInterface, rec);
-      return (await job.result()) as T;
-    } catch (e) {
-      // Only a vanished record means "completed while unobserved". A job that
-      // genuinely failed, timed out, or hit a transport error must surface as
-      // itself, not be misreported as an invisible success.
-      if (!(e instanceof NotFoundError)) throw e;
-      throw new CoviaError(
-        'Private job completed while unobserved — its record is already forgotten, so the ' +
-        'result could not be collected. Private jobs that outlive the venue wait window ' +
-        `cannot be reliably collected; consider a non-private run for long operations. (${(e as Error).message})`);
-    }
   }
 
   /**
@@ -93,8 +80,8 @@ export class OperationManager {
     // false) overrides the deprecated connection-wide flag.
     if (options?.private ?? this.venue.privateJobs) {
       throw new CoviaError(
-        'Private-jobs mode requires run(): a completed private job is immediately forgotten ' +
-        'by the venue, so a poll-style Job cannot collect its result.');
+        'Private execution requires run(): the venue runs a private job without a Job ID ' +
+        'to poll, so invoke() cannot return one.');
     }
     const payload: Record<string, unknown> = {
       operation: assetId,
