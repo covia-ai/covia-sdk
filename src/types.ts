@@ -175,8 +175,50 @@ export interface JobMetadata {
    *  the grid adapter carries none. */
   parent?: string;
   caller?: string;
+  /** Why the job failed, in words: complete on its own. */
   error?: string;
+  /** Optional machine-readable failure code, defined by the adapter that
+   *  failed the job (e.g. `agent:unknown-session`, `model:declined`; see
+   *  {@link ErrorCodes}). Absent when the adapter gives none: never infer one
+   *  from `error`'s wording. */
+  errorCode?: string;
+  /** Optional structured facts about a failure, defined by its producer, e.g.
+   *  `{provider, model, category}` for `model:declined`. Nothing a caller
+   *  must know is only here. Absent on venues before covia 0.13. */
+  info?: Record<string, unknown>;
   [key: string]: unknown;
+}
+
+/**
+ * Failure codes the venue documents (covia `venue/docs/JOBS.md`). A job's
+ * `errorCode` is adapter-defined and open-ended, so treat this list as the
+ * known ones, not all of them.
+ */
+export const ErrorCodes = {
+  /** A chat, query or context call named a session that does not exist, or
+   *  one the caller is not a party to (covia#741). Start a fresh session. */
+  AGENT_UNKNOWN_SESSION: 'agent:unknown-session',
+  /** A request or chat reached a suspended agent. */
+  AGENT_SUSPENDED: 'agent:suspended',
+  /** The model's provider declined to answer. `info` is
+   *  `{provider, model, category}`; the session stays usable (covia#805). */
+  MODEL_DECLINED: 'model:declined',
+} as const;
+
+/** Read a failure's `errorCode` from a job record or an error body. */
+function failureCode(source: unknown): string | undefined {
+  if (!source || typeof source !== 'object') return undefined;
+  const code = (source as { errorCode?: unknown }).errorCode;
+  return typeof code === 'string' ? code : undefined;
+}
+
+/** Read a failure's `info` map from a job record or an error body. */
+function failureInfo(source: unknown): Record<string, unknown> | undefined {
+  if (!source || typeof source !== 'object') return undefined;
+  const info = (source as { info?: unknown }).info;
+  return info && typeof info === 'object' && !Array.isArray(info)
+    ? info as Record<string, unknown>
+    : undefined;
 }
 
 export interface InvokePayload {
@@ -209,6 +251,17 @@ export interface StatusData {
   name?:string;
   /** Venue platform version (e.g. "0.3.0"). Absent on venues before 0.3. */
   version?:string;
+  /** The venue's state schema version (covia#790), a number that rises when
+   *  the venue's stored state changes shape. Absent on venues before covia
+   *  0.13, which also lack session settings (`sessionConfig`,
+   *  `agents.updateSession`) and user settings (`users.updateConfig`). */
+  venueVersion?: number;
+  /** The venue's time zone id, e.g. `Europe/London` or `GMT` (covia#801). An
+   *  agent is told today's date in its owner's zone (`UserConfig.timezone`),
+   *  else in this one. Absent on venues before covia 0.13. */
+  timezone?: string;
+  /** The UCAN profile version the venue implements. */
+  ucanProfile?: string;
   stats?:StatsData;
   /** Curated admission-policy fields (#255) — safe to state to any caller.
    *  Absent on venues before this shipped; treat as unknown, not false. */
@@ -470,6 +523,59 @@ export interface AgentRequestOptions {
   outputPath?: string;
   /** Untrusted context to pre-load into a new session, keyed by source. */
   loads?: Record<string, unknown>;
+  /** Settings for the session this request creates, applying there in place
+   *  of the agent's config. Only when the request creates the session: change
+   *  an existing one's with `agents.updateSession`. Needs the authority
+   *  `agents.update` needs. Venues before covia 0.13 would ignore it, so the
+   *  SDK refuses it there with `UnsupportedVenueFeatureError`. */
+  sessionConfig?: AgentSessionSettings;
+}
+
+/**
+ * A session's own settings (covia `AGENT_SESSIONS.md` §4.4): agent config keys
+ * that apply in that session in place of the agent's. A setting the session
+ * does not carry is the agent's.
+ */
+export interface AgentSessionSettings {
+  /** Who may talk to the agent in this session and add to it: `"owner"`,
+   *  `"venue"`, `"anyone"`, or principal DIDs. Replaces the session's parties. */
+  accepts?: 'owner' | 'venue' | 'anyone' | string[];
+  /** The LLM operation the session runs on. Naming another one drops the
+   *  agent's `model`, `url`, `apiKey`, options and profile for this session. */
+  llmOperation?: string;
+  /** The model the session runs on. A session of an external agent cannot
+   *  set the model keys: its backend chooses. */
+  model?: string;
+  url?: string;
+  apiKey?: string;
+  modelOptions?: Record<string, unknown>;
+  modelProfile?: string;
+  providerOptions?: Record<string, unknown>;
+}
+
+/** Options for `agents.chat` / `agent.chat` beyond the session id. */
+export interface AgentChatOptions {
+  /** Settings for the session this chat creates. Only when `sessionId` is
+   *  omitted. See {@link AgentRequestOptions.sessionConfig}. */
+  sessionConfig?: AgentSessionSettings;
+}
+
+/** Changes for `agents.updateSession`. */
+export interface AgentUpdateSessionChanges {
+  /** Settings to set, each replacing the session's own. Values may not be null. */
+  set?: AgentSessionSettings;
+  /** Settings to clear, so the agent's apply again. None may also be in `set`. */
+  remove?: (keyof AgentSessionSettings)[];
+}
+
+/** Result of `agents.updateSession` (venue `agent:updateSession`). */
+export interface AgentUpdateSessionResult {
+  agentId: string;
+  /** Canonical `<ownerDID>/g/<agentId>` address. */
+  address?: string;
+  sessionId: string;
+  /** The session's own settings after the change; empty when it has none. */
+  config: AgentSessionSettings;
 }
 
 export interface AgentRequestResult {
@@ -711,6 +817,9 @@ export interface AgentSession {
    */
   conversation: AgentSessionMessage[];
   wakeTime?: number;
+  /** The session's own settings (`sessionConfig`, `agents.updateSession`),
+   *  applying in it in place of the agent's. Absent when it has none. */
+  config?: AgentSessionSettings;
 }
 
 export interface AgentSessionListOptions {
@@ -1167,6 +1276,31 @@ export interface UserInfo {
   registered: boolean;
   managed?: boolean;
   meta?: Record<string, unknown>;
+  /** The user's settings, when any are set (covia 0.13). */
+  config?: UserConfig;
+}
+
+/** A user's settings (venue `user:update-config`, covia#801). */
+export interface UserConfig {
+  /** The zone the user's agents are told today's date in: a zone name such as
+   *  `Europe/London`, or an offset such as `+01:00` or `UTC`. Without it the
+   *  venue's zone (`StatusData.timezone`) applies. */
+  timezone?: string;
+}
+
+/** Changes for `users.updateConfig`. */
+export interface UserConfigChanges {
+  /** Settings to set, each replacing that setting. */
+  set?: UserConfig;
+  /** Settings to clear, so the venue's default applies again. */
+  remove?: (keyof UserConfig)[];
+}
+
+/** Result of `users.updateConfig` / `users.setConfig`. */
+export interface UserConfigResult {
+  did: string;
+  /** The user's settings after the change. */
+  config: UserConfig;
 }
 
 /** One authenticator's lifecycle record. Revocation is a status transition
@@ -1273,6 +1407,17 @@ export class GridError extends CoviaError {
     this.statusCode = statusCode;
     this.responseBody = responseBody;
   }
+
+  /** The failed job's `errorCode`, which a failed `POST /api/v1/run`
+   *  (`run(op, input, { direct: true })`) returns beside its reason. */
+  get errorCode(): string | undefined {
+    return failureCode(this.responseBody);
+  }
+
+  /** The failed job's `info`, which a failed `/api/v1/run` returns too. */
+  get info(): Record<string, unknown> | undefined {
+    return failureInfo(this.responseBody);
+  }
 }
 
 /** One failed HTTP request made while resolving/validating a venue connection. */
@@ -1288,8 +1433,10 @@ export interface ConnectionAttempt {
  * creating a persisted job is the intended action.
  */
 export class UnsupportedVenueFeatureError extends CoviaError {
-  constructor(public readonly feature: string) {
+  /** `message` replaces the default, which is about job-free reads. */
+  constructor(public readonly feature: string, message?: string) {
     super(
+      message ??
       `The connected venue cannot serve ${feature} without creating a job. ` +
       'Invoke the corresponding operation explicitly if creating a persisted job is intended.',
     );
@@ -1381,6 +1528,16 @@ export class JobFailedError extends CoviaError {
     super(msg);
     this.name = 'JobFailedError';
     this.jobData = jobData;
+  }
+
+  /** The job's `errorCode`, when its adapter gave one (see {@link ErrorCodes}). */
+  get errorCode(): string | undefined {
+    return failureCode(this.jobData);
+  }
+
+  /** The job's `info`, structured facts about the failure, when given. */
+  get info(): Record<string, unknown> | undefined {
+    return failureInfo(this.jobData);
   }
 }
 
