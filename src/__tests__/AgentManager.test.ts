@@ -1,5 +1,5 @@
 import { AgentManager } from '../AgentManager';
-import { AgentSessionNotFoundError, CoviaTimeoutError, GridError, JobFailedError, UnsupportedVenueFeatureError } from '../types';
+import { AgentSessionNotFoundError, CoviaTimeoutError, GridError, JobFailedError, StatusData, UnsupportedVenueFeatureError } from '../types';
 
 // list/info are job-free GETs to /api/v1/agents (covia #180); everything else
 // stays on the invoke/job path. Fetch is mocked for the GET surface,
@@ -393,6 +393,9 @@ describe('AgentManager', () => {
       if (path === 'g/a1/sessions/big/wakeTime') {
         return Promise.resolve({ exists: true, value: 1234 });
       }
+      if (path === 'g/a1/sessions/big/config') {
+        return Promise.resolve({ exists: true, value: { model: 'm' } });
+      }
       return Promise.resolve({ exists: false });
     });
     venue.workspace.slice.mockImplementation((path: string) => {
@@ -406,6 +409,7 @@ describe('AgentManager', () => {
       id: 'big',
       metadata: { title: 'Big' },
       wakeTime: 1234,
+      config: { model: 'm' },
       pending: [],
       frames: [{ n: 1 }, { n: 2 }],
     });
@@ -802,5 +806,95 @@ describe('AgentManager.listSessions ordering', () => {
     expect(page.items).toEqual([]);
     expect(page.total).toBe(3);
     expect(venue.workspace.slice).not.toHaveBeenCalled();
+  });
+});
+
+describe('AgentManager session settings (covia 0.13)', () => {
+  const op = 'v/ops/agent/update-session';
+  let venue: ReturnType<typeof createMockVenue> & { lastKnownStatus?: StatusData };
+  let agents: AgentManager;
+
+  beforeEach(() => {
+    venue = createMockVenue();
+    venue.lastKnownStatus = { version: '0.13.0', venueVersion: 5 };
+    agents = new AgentManager(venue);
+  });
+
+  it('chat sends sessionConfig for the session it creates', async () => {
+    await agents.chat('a1', 'hi', undefined, { sessionConfig: { model: 'gpt-x' } });
+    expect(venue.operations.run).toHaveBeenCalledWith('v/ops/agent/chat', {
+      agentId: 'a1', message: 'hi', sessionId: undefined, sessionConfig: { model: 'gpt-x' },
+    });
+  });
+
+  it('request sends sessionConfig with the other options', async () => {
+    await agents.request('a1', { task: 't' }, { sessionConfig: { accepts: 'anyone' } });
+    expect(venue.operations.run).toHaveBeenCalledWith('v/ops/agent/request', {
+      agentId: 'a1', input: { task: 't' }, sessionConfig: { accepts: 'anyone' },
+    });
+  });
+
+  it('chat and request refuse sessionConfig on a venue whose status has no venueVersion', async () => {
+    venue.lastKnownStatus = { version: '0.12.0-SNAPSHOT' };
+    await expect(agents.chat('a1', 'hi', undefined, { sessionConfig: { model: 'm' } }))
+      .rejects.toBeInstanceOf(UnsupportedVenueFeatureError);
+    await expect(agents.request('a1', {}, { sessionConfig: { model: 'm' } }))
+      .rejects.toThrow(/predates session settings/);
+    expect(venue.operations.run).not.toHaveBeenCalled();
+  });
+
+  it('chat without sessionConfig works on an older venue', async () => {
+    venue.lastKnownStatus = { version: '0.12.0' };
+    await agents.chat('a1', 'hi');
+    expect(venue.operations.run).toHaveBeenCalledTimes(1);
+  });
+
+  it('sessionConfig goes ahead when no status is known', async () => {
+    venue.lastKnownStatus = undefined;
+    await agents.chat('a1', 'hi', undefined, { sessionConfig: { model: 'm' } });
+    expect(venue.operations.run).toHaveBeenCalledTimes(1);
+  });
+
+  it('updateSession sends set and remove, leaving out what is not given', async () => {
+    const result = { agentId: 'a1', sessionId: '0xab', config: { model: 'm' } };
+    venue.operations.run.mockResolvedValueOnce(result);
+    expect(await agents.updateSession('a1', '0xab', { set: { model: 'm' }, remove: ['accepts'] })).toEqual(result);
+    expect(venue.operations.run).toHaveBeenCalledWith(op, {
+      agentId: 'a1', sessionId: '0xab', set: { model: 'm' }, remove: ['accepts'],
+    });
+    await agents.updateSession('a1', '0xab', { remove: ['model'] });
+    expect(venue.operations.run).toHaveBeenLastCalledWith(op, { agentId: 'a1', sessionId: '0xab', remove: ['model'] });
+  });
+
+  it('updateSession maps a venue without the operation to UnsupportedVenueFeatureError', async () => {
+    venue.lastKnownStatus = undefined;
+    venue.operations.run.mockRejectedValueOnce(
+      new GridError(400, `Error invoking operation: Cannot resolve operation: ${op}`));
+    await expect(agents.updateSession('a1', '0xab', { set: { model: 'm' } }))
+      .rejects.toBeInstanceOf(UnsupportedVenueFeatureError);
+  });
+
+  it('updateSession refuses up front on a venue whose status has no venueVersion', async () => {
+    venue.lastKnownStatus = { version: '0.12.0' };
+    await expect(agents.updateSession('a1', '0xab', { set: { model: 'm' } }))
+      .rejects.toBeInstanceOf(UnsupportedVenueFeatureError);
+    expect(venue.operations.run).not.toHaveBeenCalled();
+  });
+
+  it('updateSession propagates the venue\'s other refusals untouched', async () => {
+    const denied = new JobFailedError({ id: '0x1', status: 'FAILED' as any, error: 'Capability denied' });
+    venue.operations.run.mockRejectedValueOnce(denied);
+    await expect(agents.updateSession('a1', '0xab', { set: { model: 'm' } })).rejects.toBe(denied);
+  });
+});
+
+describe('AgentManager session record config', () => {
+  it('getSession carries the session\'s own settings, and none when it has none', async () => {
+    const venue = createMockVenue();
+    const agents = new AgentManager(venue);
+    venue.workspace.read.mockResolvedValueOnce({ exists: true, value: { frames: [], config: { model: 'm', accepts: 'owner' } } });
+    expect((await agents.getSession('a1', '0xab')).config).toEqual({ model: 'm', accepts: 'owner' });
+    venue.workspace.read.mockResolvedValueOnce({ exists: true, value: { frames: [] } });
+    expect((await agents.getSession('a1', '0xab')).config).toBeUndefined();
   });
 });

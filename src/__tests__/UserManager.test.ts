@@ -142,3 +142,44 @@ describe('UserManager', () => {
     });
   });
 });
+
+describe('UserManager settings (covia 0.13)', () => {
+  let venue: ReturnType<typeof createMockVenue>;
+  let users: UserManager;
+
+  beforeEach(() => {
+    mockFetch.mockReset();
+    venue = createMockVenue();
+    users = new UserManager(venue);
+  });
+
+  it('updateConfig runs user:update-config with set and remove only as given', async () => {
+    venue.operations.run.mockResolvedValueOnce({ did: 'did:key:z1', config: { timezone: 'Europe/London' } });
+    const r = await users.updateConfig({ set: { timezone: 'Europe/London' } });
+    expect(venue.operations.run).toHaveBeenCalledWith(
+      'v/ops/user/update-config', { set: { timezone: 'Europe/London' } }, { ucans: undefined });
+    expect(r.config.timezone).toBe('Europe/London');
+    await users.updateConfig({ remove: ['timezone'] }, 'did:key:z2', ['ucan']);
+    expect(venue.operations.run).toHaveBeenLastCalledWith(
+      'v/ops/user/update-config', { did: 'did:key:z2', remove: ['timezone'] }, { ucans: ['ucan'] });
+  });
+
+  it('setConfig runs user:set-config with the whole config', async () => {
+    await users.setConfig({});
+    expect(venue.operations.run).toHaveBeenCalledWith('v/ops/user/set-config', { config: {} }, { ucans: undefined });
+  });
+
+  it('maps a venue without the operation to UnsupportedVenueFeatureError', async () => {
+    venue.operations.run.mockRejectedValueOnce(
+      new GridError(400, 'Error invoking operation: Cannot resolve operation: v/ops/user/update-config'));
+    const err = await users.updateConfig({ set: { timezone: 'UTC' } }).catch((e) => e);
+    expect(err).toBeInstanceOf(UnsupportedVenueFeatureError);
+    expect(err.message).toMatch(/predates user settings/);
+  });
+
+  it('propagates other failures untouched', async () => {
+    const bad = new JobFailedError({ id: '0x1', error: 'Unknown time zone: Mars/Base' });
+    venue.operations.run.mockRejectedValueOnce(bad);
+    await expect(users.setConfig({ timezone: 'Mars/Base' })).rejects.toBe(bad);
+  });
+});

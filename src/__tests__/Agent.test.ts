@@ -17,6 +17,7 @@ function createMockAgents() {
     events: jest.fn(),
     compactSession: jest.fn().mockResolvedValue({ agentId: 'a1', sessionId: 'sess-1', compacted: true }),
     reloadContext: jest.fn().mockResolvedValue({ agentId: 'a1', sessionId: 'sess-1', reloaded: true }),
+    updateSession: jest.fn().mockResolvedValue({ agentId: 'a1', sessionId: 'sess-1', config: {} }),
   };
 }
 
@@ -225,5 +226,42 @@ describe('Agent.transcript', () => {
 
     await expect(agent.transcript('sess-1')).resolves.toEqual(conversation);
     expect(agents.getSession).toHaveBeenCalledWith('a1', 'sess-1');
+  });
+});
+
+describe('session settings on Agent and ChatSession', () => {
+  let mockAgents: ReturnType<typeof createMockAgents>;
+  let agent: Agent;
+
+  beforeEach(() => {
+    mockAgents = createMockAgents();
+    agent = new Agent('a1', createMockVenue(mockAgents));
+  });
+
+  it('agent.chat passes options through, and agent.updateSession delegates', async () => {
+    await agent.chat('hi', undefined, { sessionConfig: { model: 'm' } });
+    expect(mockAgents.chat).toHaveBeenCalledWith('a1', 'hi', undefined, { sessionConfig: { model: 'm' } });
+    await agent.updateSession('sess-1', { set: { model: 'n' } });
+    expect(mockAgents.updateSession).toHaveBeenCalledWith('a1', 'sess-1', { set: { model: 'n' } });
+  });
+
+  it('a new ChatSession sends sessionConfig on its first message only', async () => {
+    const session = agent.chatSession(undefined, { sessionConfig: { model: 'm' } });
+    await session.send('one');
+    await session.send('two');
+    expect(mockAgents.chat).toHaveBeenNthCalledWith(1, 'a1', 'one', undefined, { sessionConfig: { model: 'm' } });
+    expect(mockAgents.chat).toHaveBeenNthCalledWith(2, 'a1', 'two', 'sess-1');
+  });
+
+  it('a resumed ChatSession ignores sessionConfig', async () => {
+    const session = agent.chatSession('sess-9', { sessionConfig: { model: 'm' } });
+    await session.send('hi');
+    expect(mockAgents.chat).toHaveBeenCalledWith('a1', 'hi', 'sess-9');
+  });
+
+  it('ChatSession.updateSettings changes its own session, and needs an id', async () => {
+    await expect(agent.chatSession().updateSettings({ remove: ['model'] })).rejects.toThrow(/no id yet/);
+    await agent.chatSession('sess-1').updateSettings({ remove: ['model'] });
+    expect(mockAgents.updateSession).toHaveBeenCalledWith('a1', 'sess-1', { remove: ['model'] });
   });
 });

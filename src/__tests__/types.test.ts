@@ -1,4 +1,4 @@
-import { CoviaError, RunStatus } from '../types';
+import { CoviaError, ErrorCodes, GridError, JobFailedError, RunStatus, UnsupportedVenueFeatureError } from '../types';
 
 describe('CoviaError', () => {
   it('is an instance of Error', () => {
@@ -77,4 +77,40 @@ it('accepts both agent deletion result shapes', () => {
   expect(terminated.status).toBe('TERMINATED');
   expect(removed.removed).toBe(true);
   expect(removed.status).toBeUndefined();
+});
+
+describe('failure errorCode and info (covia 0.13)', () => {
+  it('JobFailedError exposes the job record\'s errorCode and info', () => {
+    const info = { provider: 'openai', model: 'gpt-x', category: 'safety' };
+    const err = new JobFailedError({
+      id: '0x1', status: RunStatus.FAILED, error: 'The provider declined', errorCode: ErrorCodes.MODEL_DECLINED, info,
+    });
+    expect(err.errorCode).toBe('model:declined');
+    expect(err.info).toEqual(info);
+    expect(err.message).toBe('Job 0x1 FAILED: The provider declined');
+  });
+
+  it('JobFailedError has no errorCode or info on a record without them, or with ill-typed ones', () => {
+    expect(new JobFailedError({ id: '0x1', status: RunStatus.FAILED, error: 'x' }).errorCode).toBeUndefined();
+    const odd = new JobFailedError({ id: '0x1', errorCode: 42, info: ['not', 'a', 'map'] } as any);
+    expect(odd.errorCode).toBeUndefined();
+    expect(odd.info).toBeUndefined();
+  });
+
+  it('GridError reads errorCode and info from a failed /run body', () => {
+    const body = { title: 'Bad Request', status: 400, detail: 'Unknown sessionId', error: 'Unknown sessionId',
+      errorCode: 'agent:unknown-session', info: { sessionId: '0xab' } };
+    const err = new GridError(400, 'Unknown sessionId', body);
+    expect(err.errorCode).toBe(ErrorCodes.AGENT_UNKNOWN_SESSION);
+    expect(err.info).toEqual({ sessionId: '0xab' });
+    expect(new GridError(500, 'boom', 'plain text').errorCode).toBeUndefined();
+    expect(new GridError(500, 'boom').info).toBeUndefined();
+  });
+
+  it('UnsupportedVenueFeatureError keeps its default message and takes a custom one', () => {
+    expect(new UnsupportedVenueFeatureError('agent reads').message).toMatch(/without creating a job/);
+    const custom = new UnsupportedVenueFeatureError('session settings', 'too old');
+    expect(custom.message).toBe('too old');
+    expect(custom.feature).toBe('session settings');
+  });
 });

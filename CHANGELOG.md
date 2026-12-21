@@ -4,6 +4,42 @@ All notable changes to `@covia/covia-sdk` are documented here. The format is
 based on [Keep a Changelog](https://keepachangelog.com/); this package follows
 its own SemVer track (independent of the venue/platform version).
 
+## 1.33.0
+
+Updates for Covia venue 0.13 (#159, #160). Everything here is additive. Against
+older venues, new fields are absent, and the new calls throw
+`UnsupportedVenueFeatureError` instead of doing nothing.
+
+### Added
+
+- `JobMetadata.errorCode` and `JobMetadata.info`: a failed job's optional
+  machine-readable code and structured facts, beside `error`.
+  `JobFailedError.errorCode` / `.info` read them off the job, and
+  `GridError.errorCode` / `.info` read them off a failed
+  `run(op, input, { direct: true })`.
+- `ErrorCodes`: the codes the venue documents: `agent:unknown-session` (a
+  session that does not exist, or one the caller is not a party to since
+  covia#741), `agent:suspended`, and `model:declined` (`info` is
+  `{provider, model, category}`; covia#805).
+- `StatusData.venueVersion` (covia#790), `StatusData.timezone` (covia#801) and
+  `StatusData.ucanProfile`.
+- Session settings: `sessionConfig` on `agents.request` and on
+  `agents.chat(agentId, message, sessionId, { sessionConfig })`, for the
+  session the call creates, and `agents.updateSession(agentId, sessionId,
+  { set, remove })` to change them later. `Agent.updateSession`,
+  `agent.chatSession(undefined, { sessionConfig })` and
+  `ChatSession.updateSettings` do the same through the `Agent` wrapper.
+  `AgentSession.config` reads them back. The settings are `accepts` and the
+  model keys (`llmOperation`, `model`, `url`, `apiKey`, `modelOptions`,
+  `modelProfile`, `providerOptions`). A venue whose status has no
+  `venueVersion` predates them and would ignore `sessionConfig`, so the SDK
+  refuses it there.
+- User settings: `users.updateConfig({ set, remove })` and
+  `users.setConfig(config)` (venue `user:update-config` / `user:set-config`).
+  The only setting so far is `timezone`, the zone a user's agents are told
+  today's date in. `UserInfo.config` reads it back.
+- `UnsupportedVenueFeatureError` takes an optional message.
+
 ## 1.32.0
 
 ### Added
