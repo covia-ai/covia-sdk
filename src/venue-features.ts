@@ -1,3 +1,5 @@
+import { GridError } from './types';
+
 /**
  * Shared helpers for per-venue feature detection (capability latches).
  */
@@ -20,3 +22,14 @@ export function versionAtLeast(version: string | undefined, major: number, minor
  * resource 404 permanently downgraded a polling UI for a whole connection).
  */
 export const ROUTE_MISSING_404 = /\bEndpoint (GET|POST|PUT|DELETE|PATCH|HEAD) /;
+
+/**
+ * Matches a venue's refusal to invoke an operation it does not have
+ * (400 "Error invoking operation: Cannot resolve operation: <op>"). On a
+ * `v/ops/...` path the venue installs itself, that means the venue predates
+ * the operation.
+ */
+export function isOperationMissing(error: unknown, op: string): boolean {
+  if (!(error instanceof GridError) || error.statusCode !== 400) return false;
+  return error.message.includes(`Cannot resolve operation: ${op}`);
+}

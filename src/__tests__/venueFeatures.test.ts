@@ -1,4 +1,5 @@
-import { versionAtLeast, ROUTE_MISSING_404 } from '../venue-features';
+import { versionAtLeast, ROUTE_MISSING_404, isOperationMissing } from '../venue-features';
+import { GridError, NotFoundError } from '../types';
 
 describe('versionAtLeast', () => {
   it('compares major.minor', () => {
@@ -40,5 +41,19 @@ describe('ROUTE_MISSING_404', () => {
     expect(ROUTE_MISSING_404.test('Agent not found: x')).toBe(false);
     expect(ROUTE_MISSING_404.test('Request failed with status 404')).toBe(false);
     expect(ROUTE_MISSING_404.test('Endpoint FETCH /x')).toBe(false);
+  });
+});
+
+describe('isOperationMissing', () => {
+  const op = 'v/ops/agent/update-session';
+  it('matches the venue\'s 400 for an operation it cannot resolve', () => {
+    const e = new GridError(400, `Error invoking operation: Cannot resolve operation: ${op}`);
+    expect(isOperationMissing(e, op)).toBe(true);
+  });
+  it('does not match another operation, another status or another error', () => {
+    expect(isOperationMissing(new GridError(400, 'Error invoking operation: Cannot resolve operation: v/ops/x/y'), op)).toBe(false);
+    expect(isOperationMissing(new GridError(400, 'sessionId is required'), op)).toBe(false);
+    expect(isOperationMissing(new NotFoundError(`Cannot resolve operation: ${op}`), op)).toBe(false);
+    expect(isOperationMissing(new Error(`Cannot resolve operation: ${op}`), op)).toBe(false);
   });
 });

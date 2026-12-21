@@ -4,8 +4,11 @@ import {
   AgentRequestOptions,
   AgentRequestResult,
   AgentMessageResult,
+  AgentChatOptions,
   AgentChatResult,
   AgentEvent,
+  AgentUpdateSessionChanges,
+  AgentUpdateSessionResult,
   AgentTriggerResult,
   AgentSuspendResult,
   AgentUpdateInput,
@@ -25,7 +28,8 @@ import {
 interface AgentOps {
   request(agentId: string, input?: unknown, options?: boolean | number | AgentRequestOptions): Promise<AgentRequestResult>;
   message(agentId: string, message: unknown): Promise<AgentMessageResult>;
-  chat(agentId: string, message: unknown, sessionId?: string): Promise<AgentChatResult>;
+  chat(agentId: string, message: unknown, sessionId?: string, options?: AgentChatOptions): Promise<AgentChatResult>;
+  updateSession(agentId: string, sessionId: string, changes: AgentUpdateSessionChanges): Promise<AgentUpdateSessionResult>;
   trigger(agentId: string): Promise<AgentTriggerResult>;
   suspend(agentId: string): Promise<AgentSuspendResult>;
   resume(agentId: string, autoWake?: boolean): Promise<AgentSuspendResult>;
@@ -62,16 +66,26 @@ export class Agent {
     return this._agents.message(this.id, message);
   }
 
-  async chat(message: unknown, sessionId?: string): Promise<AgentChatResult> {
-    return this._agents.chat(this.id, message, sessionId);
+  /** Chat with this agent. See `AgentManager.chat` for `options`. */
+  async chat(message: unknown, sessionId?: string, options?: AgentChatOptions): Promise<AgentChatResult> {
+    return options === undefined
+      ? this._agents.chat(this.id, message, sessionId)
+      : this._agents.chat(this.id, message, sessionId, options);
   }
 
   /**
    * Create a ChatSession bound to this agent.
    * @param sessionId - Optional session ID to resume an existing session
+   * @param options - `sessionConfig` for the session the first message
+   *   creates; ignored when resuming an existing session
    */
-  chatSession(sessionId?: string): ChatSession {
-    return new ChatSession(this, sessionId);
+  chatSession(sessionId?: string, options?: AgentChatOptions): ChatSession {
+    return new ChatSession(this, sessionId, options);
+  }
+
+  /** Change one of this agent's sessions' own settings. See `AgentManager.updateSession`. */
+  async updateSession(sessionId: string, changes: AgentUpdateSessionChanges): Promise<AgentUpdateSessionResult> {
+    return this._agents.updateSession(this.id, sessionId, changes);
   }
 
   async trigger(): Promise<AgentTriggerResult> {
@@ -156,10 +170,13 @@ export class Agent {
 export class ChatSession {
   public readonly agent: Agent;
   private _sessionId: string | undefined;
+  private _createOptions: AgentChatOptions | undefined;
 
-  constructor(agent: Agent, sessionId?: string) {
+  constructor(agent: Agent, sessionId?: string, options?: AgentChatOptions) {
     this.agent = agent;
     this._sessionId = sessionId;
+    // Settings apply only to a session this object creates.
+    this._createOptions = sessionId === undefined ? options : undefined;
   }
 
   /** The session ID, or undefined if no message has been sent yet and no ID was provided. */
@@ -173,9 +190,17 @@ export class ChatSession {
    * The returned sessionId is captured and reused for all subsequent calls.
    */
   async send(message: unknown): Promise<AgentChatResult> {
-    const result = await this.agent.chat(message, this._sessionId);
+    const result = this._sessionId === undefined && this._createOptions !== undefined
+      ? await this.agent.chat(message, undefined, this._createOptions)
+      : await this.agent.chat(message, this._sessionId);
     this._sessionId = result.sessionId;
+    this._createOptions = undefined;
     return result;
+  }
+
+  /** Change this session's own settings. See `AgentManager.updateSession`. */
+  async updateSettings(changes: AgentUpdateSessionChanges): Promise<AgentUpdateSessionResult> {
+    return this.agent.updateSession(this.requireSessionId(), changes);
   }
 
   /** Compact this session. See `AgentManager.compactSession`. */

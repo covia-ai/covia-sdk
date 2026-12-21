@@ -1,7 +1,7 @@
-import { AgentCompactSessionResult, AgentCreateInput, AgentCreateResult, AgentEvent, AgentRequestResult, AgentMessageResult, AgentChatResult, AgentTriggerResult, AgentListResult, AgentDeleteResult, AgentSuspendResult, AgentUpdateInput, AgentInfoResult, AgentForkInput, AgentForkResult, AgentCompleteTaskResult, AgentFailTaskResult, AgentReloadContextResult, AgentRenameSessionResult, AgentRequestOptions, AgentSession, AgentSessionListOptions, AgentSessionMessage, AgentSessionMetadata, AgentSessionNotFoundError, AgentSessionPage, CoviaTimeoutError, GridError, InvokeOptions, OperationRunner, NotFoundError, UnsupportedVenueFeatureError, WorkspaceReadResult, WorkspaceSliceResult, WorkspaceCountResult } from './types';
+import { AgentCompactSessionResult, AgentCreateInput, AgentCreateResult, AgentEvent, AgentRequestResult, AgentMessageResult, AgentChatResult, AgentTriggerResult, AgentListResult, AgentDeleteResult, AgentSuspendResult, AgentUpdateInput, AgentInfoResult, AgentForkInput, AgentForkResult, AgentCompleteTaskResult, AgentFailTaskResult, AgentReloadContextResult, AgentRenameSessionResult, AgentChatOptions, AgentRequestOptions, AgentSession, AgentSessionListOptions, AgentSessionMessage, AgentSessionMetadata, AgentSessionNotFoundError, AgentSessionPage, AgentUpdateSessionChanges, AgentUpdateSessionResult, CoviaTimeoutError, GridError, InvokeOptions, OperationRunner, NotFoundError, StatusData, UnsupportedVenueFeatureError, WorkspaceReadResult, WorkspaceSliceResult, WorkspaceCountResult } from './types';
 import { parseSSEStream } from './Utils';
 import { venueJson, venueStream, VenueRequestContext } from './VenueTransport';
-import { ROUTE_MISSING_404 } from './venue-features';
+import { isOperationMissing, ROUTE_MISSING_404 } from './venue-features';
 import { descWindow, hexId, isHexId, record, sliceAll } from './values-util';
 import type { Job } from './Job';
 
@@ -14,7 +14,13 @@ interface AgentManagerVenue extends VenueRequestContext {
     slice(path: string, offset?: number, limit?: number): Promise<WorkspaceSliceResult>;
     count(path: string, opts?: { depth?: number }): Promise<WorkspaceCountResult>;
   };
+  lastKnownStatus?: StatusData;
 }
+
+const UPDATE_SESSION_OP = 'v/ops/agent/update-session';
+const SESSION_SETTINGS_UNSUPPORTED =
+  'The connected venue predates session settings (covia 0.13): it would ignore sessionConfig ' +
+  'and has no agent:updateSession.';
 
 const SESSION_ROLES: readonly string[] = ['system', 'user', 'assistant', 'tool'];
 
@@ -129,6 +135,7 @@ function sessionRecord(sessionId: string, value: unknown): AgentSession {
     frames,
     conversation: sessionConversation(frames),
     wakeTime: typeof session.wakeTime === 'number' ? session.wakeTime : undefined,
+    config: record(session.config),
   };
 }
 
@@ -204,7 +211,11 @@ export class AgentManager {
    *   it with `venue.getJob(id)`.
    *
    * The other options (`sessionId`, `responseSchema`, `strict`, `outputPath`,
-   * `loads`) go to the venue unchanged; omitted ones are not sent (#124).
+   * `loads`, `sessionConfig`) go to the venue unchanged; omitted ones are not
+   * sent (#124).
+   *
+   * @throws {UnsupportedVenueFeatureError} when `sessionConfig` is given and
+   *   the venue's status shows it predates session settings.
    */
   async request(
     agentId: string,
@@ -213,6 +224,7 @@ export class AgentManager {
   ): Promise<AgentRequestResult> {
     const op = 'v/ops/agent/request';
     const { wait, ...venueOptions } = typeof options === 'object' && options !== null ? options : { wait: options };
+    if (venueOptions.sessionConfig !== undefined) this.requireSessionSettings();
     const payload: Record<string, unknown> = { agentId, input };
     for (const [k, v] of Object.entries(venueOptions)) if (v !== undefined) payload[k] = v;
     if (wait === undefined || wait === true) {
@@ -250,9 +262,66 @@ export class AgentManager {
    *
    * Blocking: always blocks until the agent produces its next response on the session.
    * No polling required.
+   *
+   * `options.sessionConfig` gives the settings of the session this call
+   * creates (only when `sessionId` is omitted), such as its own `model`.
+   *
+   * A session that does not exist, or that the caller is not a party to
+   * (covia#741), fails with a `JobFailedError` whose `errorCode` is
+   * `ErrorCodes.AGENT_UNKNOWN_SESSION`: start a fresh session.
+   *
+   * @throws {UnsupportedVenueFeatureError} when `sessionConfig` is given and
+   *   the venue's status shows it predates session settings.
    */
-  async chat(agentId: string, message: unknown, sessionId?: string): Promise<AgentChatResult> {
-    return this.venue.operations.run<AgentChatResult>('v/ops/agent/chat', { agentId, message, sessionId });
+  async chat(agentId: string, message: unknown, sessionId?: string, options: AgentChatOptions = {}): Promise<AgentChatResult> {
+    const payload: Record<string, unknown> = { agentId, message, sessionId };
+    if (options.sessionConfig !== undefined) {
+      this.requireSessionSettings();
+      payload.sessionConfig = options.sessionConfig;
+    }
+    return this.venue.operations.run<AgentChatResult>('v/ops/agent/chat', payload);
+  }
+
+  /**
+   * Change a session's own settings (venue `agent:updateSession`): each key
+   * in `set` replaces the session's value, each in `remove` is cleared so the
+   * agent's applies again, and the rest are kept. Needs the authority
+   * `agents.update` needs. A session of an external agent cannot set the
+   * model keys.
+   *
+   * @throws {UnsupportedVenueFeatureError} on venues before covia 0.13.
+   */
+  async updateSession(
+    agentId: string,
+    sessionId: string,
+    changes: AgentUpdateSessionChanges,
+  ): Promise<AgentUpdateSessionResult> {
+    this.requireSessionSettings();
+    const payload: Record<string, unknown> = { agentId, sessionId };
+    if (changes.set !== undefined) payload.set = changes.set;
+    if (changes.remove !== undefined) payload.remove = changes.remove;
+    try {
+      return await this.venue.operations.run<AgentUpdateSessionResult>(UPDATE_SESSION_OP, payload);
+    } catch (e) {
+      if (isOperationMissing(e, UPDATE_SESSION_OP)) {
+        throw new UnsupportedVenueFeatureError('session settings', SESSION_SETTINGS_UNSUPPORTED);
+      }
+      throw e;
+    }
+  }
+
+  /**
+   * Refuse session settings on a venue whose status shows it predates them.
+   * Such a venue would accept `sessionConfig` and ignore it, so the session
+   * would run on the agent's settings with nothing to say so. Venues report
+   * `venueVersion` from the release that added session settings (covia
+   * 0.13). With no status known, the call goes ahead.
+   */
+  private requireSessionSettings(): void {
+    const status = this.venue.lastKnownStatus;
+    if (status && status.venueVersion === undefined) {
+      throw new UnsupportedVenueFeatureError('session settings', SESSION_SETTINGS_UNSUPPORTED);
+    }
   }
 
   /**
@@ -470,15 +539,17 @@ export class AgentManager {
   }
 
   private async _readLargeSession(path: string, sessionId: string): Promise<AgentSession> {
-    const [meta, wakeTime, pending, frames] = await Promise.all([
+    const [meta, wakeTime, config, pending, frames] = await Promise.all([
       this.venue.workspace.read(`${path}/meta`),
       this.venue.workspace.read(`${path}/wakeTime`),
+      this.venue.workspace.read(`${path}/config`),
       sliceAll(this.venue.workspace, `${path}/pending`),
       sliceAll(this.venue.workspace, `${path}/frames`),
     ]);
     return sessionRecord(sessionId, {
       meta: meta.exists ? (meta.value as unknown) : undefined,
       wakeTime: wakeTime.exists ? (wakeTime.value as unknown) : undefined,
+      config: config.exists ? (config.value as unknown) : undefined,
       pending,
       frames,
     });

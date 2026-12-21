@@ -5,17 +5,23 @@ import {
   OperationRunner,
   StatusData,
   UnsupportedVenueFeatureError,
+  UserConfig,
+  UserConfigChanges,
+  UserConfigResult,
   UserDeleteResult,
   UserInfo,
   UserListResult,
 } from './types';
 import { venueJson, VenueRequestContext } from './VenueTransport';
-import { ROUTE_MISSING_404 } from './venue-features';
+import { isOperationMissing, ROUTE_MISSING_404 } from './venue-features';
 
 interface UserManagerVenue extends VenueRequestContext {
   operations: OperationRunner;
   lastKnownStatus?: StatusData;
 }
+
+const USER_SETTINGS_UNSUPPORTED =
+  'The connected venue predates user settings (covia 0.13): it has no user:update-config or user:set-config.';
 
 export class UserManager {
   // Whether this venue serves GET /api/v1/users — flipped on a route-missing
@@ -111,5 +117,43 @@ export class UserManager {
    */
   async delete(did: string, ucans?: string[]): Promise<UserDeleteResult> {
     return this.venue.operations.run<UserDeleteResult>('v/ops/user/delete', { did }, { ucans });
+  }
+
+  /**
+   * Change some of a user's settings, keeping the rest (venue
+   * `user:update-config`, covia#801): each key in `set` replaces that setting,
+   * each in `remove` is cleared so the venue's default applies again. `did`
+   * defaults to the caller; another user's needs operator authority
+   * (`admin/user/config`). Read the settings back with `info(did).config`.
+   *
+   * @throws {UnsupportedVenueFeatureError} on venues before covia 0.13.
+   */
+  async updateConfig(changes: UserConfigChanges, did?: string, ucans?: string[]): Promise<UserConfigResult> {
+    const input: Record<string, unknown> = {};
+    if (did !== undefined) input.did = did;
+    if (changes.set !== undefined) input.set = changes.set;
+    if (changes.remove !== undefined) input.remove = changes.remove;
+    return this.runConfigOp('v/ops/user/update-config', input, ucans);
+  }
+
+  /**
+   * Replace all of a user's settings with `config` (venue `user:set-config`):
+   * settings it leaves out are cleared, and `{}` clears them all.
+   *
+   * @throws {UnsupportedVenueFeatureError} on venues before covia 0.13.
+   */
+  async setConfig(config: UserConfig, did?: string, ucans?: string[]): Promise<UserConfigResult> {
+    const input: Record<string, unknown> = { config };
+    if (did !== undefined) input.did = did;
+    return this.runConfigOp('v/ops/user/set-config', input, ucans);
+  }
+
+  private async runConfigOp(op: string, input: Record<string, unknown>, ucans?: string[]): Promise<UserConfigResult> {
+    try {
+      return await this.venue.operations.run<UserConfigResult>(op, input, { ucans });
+    } catch (e) {
+      if (isOperationMissing(e, op)) throw new UnsupportedVenueFeatureError('user settings', USER_SETTINGS_UNSUPPORTED);
+      throw e;
+    }
   }
 }
