@@ -4,6 +4,25 @@ All notable changes to `@covia/covia-sdk` are documented here. The format is
 based on [Keep a Changelog](https://keepachangelog.com/); this package follows
 its own SemVer track (independent of the venue/platform version).
 
+## Unreleased
+
+More of Covia venue 0.13 (#166). Everything here is additive: against older
+venues the new fields and events are absent, and `cancelTurn` throws
+`UnsupportedVenueFeatureError`.
+
+### Added
+
+- `agents.cancelTurn(agentId, sessionId, { toolCallId, reason })` stops the
+  turn an agent is running in one session, or one of its tool calls, without
+  suspending the agent. `cancelled: false` means nothing was running.
+  `Agent.cancelTurn` and `ChatSession.cancelTurn` do the same.
+- `AgentEvent` includes `inference:progress`, whose `content` is the whole
+  reply so far (replace the previous text, don't append), and `tool:progress`.
+- `cancelled` on `cycle:end`, for a cycle that was stopped.
+- `AgentSessionMessage.interrupted`, for a reply that broke off part-way.
+- `ErrorCodes.MODEL_NOT_SENT`, `MODEL_NO_RESPONSE` and `MODEL_PROVIDER_ERROR`,
+  for a model call that failed.
+
 ## 1.33.0
 
 Updates for Covia venue 0.13 (#159, #160). Everything here is additive. Against

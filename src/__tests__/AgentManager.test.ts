@@ -1,5 +1,5 @@
 import { AgentManager } from '../AgentManager';
-import { AgentSessionNotFoundError, CoviaTimeoutError, GridError, JobFailedError, StatusData, UnsupportedVenueFeatureError } from '../types';
+import { AgentEvent, AgentSessionNotFoundError, CoviaTimeoutError, GridError, JobFailedError, StatusData, UnsupportedVenueFeatureError } from '../types';
 
 // list/info are job-free GETs to /api/v1/agents (covia #180); everything else
 // stays on the invoke/job path. Fetch is mocked for the GET surface,
@@ -473,6 +473,35 @@ describe('AgentManager', () => {
       expect(mockFetch.mock.calls[0][1].headers.Authorization).toBe('Bearer tok');
     });
 
+    it('yields progress events and a stopped cycle, typed (#166)', async () => {
+      const env = { ts: 1, agentId: 'a1', address: 'did:x/g/a1' };
+      const sent: AgentEvent[] = [
+        { ...env, seq: 1, type: 'inference:progress' },
+        { ...env, seq: 2, type: 'inference:progress', content: 'Hel' },
+        { ...env, seq: 3, type: 'inference:progress', content: 'Hello' },
+        { ...env, seq: 4, type: 'tool:progress', id: 'c1', name: 'fetch', message: 'half', detail: { progress: { message: 'half' } } },
+        { ...env, seq: 5, type: 'tool:progress', id: 'c1', name: 'fetch' },
+        { ...env, seq: 6, type: 'cycle:end', run: 1, cycle: 1, ms: 5, error: 'stopped', cancelled: true },
+      ];
+      mockFetch.mockResolvedValueOnce({
+        ok: true, status: 200,
+        body: mockSSEBody(sent.map((e) => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`)),
+      });
+
+      const events = await drain(agents.events('a1'));
+      expect(events).toEqual(sent);
+
+      // The union narrows on `type`, and each text replaces the last.
+      let text: string | undefined;
+      let stopped = false;
+      for (const e of events) {
+        if (e.type === 'inference:progress' && e.content !== undefined) text = e.content;
+        if (e.type === 'cycle:end') stopped = e.cancelled === true;
+      }
+      expect(text).toBe('Hello');
+      expect(stopped).toBe(true);
+    });
+
     it('passes sessionId and detail as query params', async () => {
       mockFetch.mockResolvedValueOnce({ ok: true, status: 200, body: mockSSEBody([]) });
       await drain(agents.events('a1', { sessionId: 'deadbeef', detail: false }));
@@ -888,7 +917,68 @@ describe('AgentManager session settings (covia 0.13)', () => {
   });
 });
 
+describe('AgentManager.cancelTurn (covia 0.13, #166)', () => {
+  const op = 'v/ops/agent/cancel-turn';
+  let venue: ReturnType<typeof createMockVenue> & { lastKnownStatus?: StatusData };
+  let agents: AgentManager;
+
+  beforeEach(() => {
+    venue = createMockVenue();
+    venue.lastKnownStatus = { version: '0.13.0', venueVersion: 5 };
+    agents = new AgentManager(venue);
+  });
+
+  it('stops the turn, sending only what is given', async () => {
+    const result = { agentId: 'a1', address: 'did:x/g/a1', sessionId: '0xab', cancelled: true };
+    venue.operations.run.mockResolvedValueOnce(result);
+    expect(await agents.cancelTurn('a1', '0xab')).toEqual(result);
+    expect(venue.operations.run).toHaveBeenCalledWith(op, { agentId: 'a1', sessionId: '0xab' });
+  });
+
+  it('sends toolCallId and reason', async () => {
+    await agents.cancelTurn('a1', '0xab', { toolCallId: 'c1', reason: 'not needed' });
+    expect(venue.operations.run).toHaveBeenCalledWith(op, {
+      agentId: 'a1', sessionId: '0xab', toolCallId: 'c1', reason: 'not needed',
+    });
+  });
+
+  it('resolves with cancelled: false when nothing was running', async () => {
+    venue.operations.run.mockResolvedValueOnce({ agentId: 'a1', sessionId: '0xab', cancelled: false });
+    await expect(agents.cancelTurn('a1', '0xab')).resolves.toMatchObject({ cancelled: false });
+  });
+
+  it('refuses up front on a venue whose status has no venueVersion', async () => {
+    venue.lastKnownStatus = { version: '0.12.1' };
+    await expect(agents.cancelTurn('a1', '0xab')).rejects.toBeInstanceOf(UnsupportedVenueFeatureError);
+    expect(venue.operations.run).not.toHaveBeenCalled();
+  });
+
+  it('maps a venue without the operation to UnsupportedVenueFeatureError', async () => {
+    venue.operations.run.mockRejectedValueOnce(
+      new GridError(400, `Error invoking operation: Cannot resolve operation: ${op}`));
+    await expect(agents.cancelTurn('a1', '0xab')).rejects.toBeInstanceOf(UnsupportedVenueFeatureError);
+  });
+
+  it('propagates the venue\'s other refusals untouched', async () => {
+    const denied = new JobFailedError({ id: '0x1', status: 'FAILED' as any, error: 'Capability denied' });
+    venue.operations.run.mockRejectedValueOnce(denied);
+    await expect(agents.cancelTurn('a1', '0xab')).rejects.toBe(denied);
+  });
+});
+
 describe('AgentManager session record config', () => {
+  it('getSession keeps the interrupted mark on a reply that broke off (#166)', async () => {
+    const venue = createMockVenue();
+    const agents = new AgentManager(venue);
+    venue.workspace.read.mockResolvedValueOnce({ exists: true, value: { frames: [{ conversation: [
+      { role: 'user', content: 'hi' },
+      { role: 'assistant', content: 'Hel', interrupted: true },
+    ] }] } });
+    const { conversation } = await agents.getSession('a1', '0xab');
+    expect(conversation.map((t) => t.interrupted)).toEqual([undefined, true]);
+  });
+
+
   it('getSession carries the session\'s own settings, and none when it has none', async () => {
     const venue = createMockVenue();
     const agents = new AgentManager(venue);

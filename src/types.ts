@@ -203,6 +203,18 @@ export const ErrorCodes = {
   /** The model's provider declined to answer. `info` is
    *  `{provider, model, category}`; the session stays usable (covia#805). */
   MODEL_DECLINED: 'model:declined',
+  /** No connection to the model's provider was made, so it received nothing
+   *  and sending the call again is safe. `info` is `{provider, model}`. */
+  MODEL_NOT_SENT: 'model:not-sent',
+  /** The provider was reached, but the connection broke or the time ran out
+   *  before its answer was complete. It may have run the call and charged for
+   *  it. `info` is `{provider, model}`, or only `{model}` when the agent
+   *  stopped waiting first (`llmTimeoutMs`). */
+  MODEL_NO_RESPONSE: 'model:no-response',
+  /** The provider answered with an error. `info` is `{provider, model}` and,
+   *  where the answer gave them, `httpStatus`, `providerCode` (a string or a
+   *  number), `providerMetadata` and `retryAfter` (seconds to wait). */
+  MODEL_PROVIDER_ERROR: 'model:provider-error',
 } as const;
 
 /** Read a failure's `errorCode` from a job record or an error body. */
@@ -578,6 +590,29 @@ export interface AgentUpdateSessionResult {
   config: AgentSessionSettings;
 }
 
+/** Options for `agents.cancelTurn`. */
+export interface AgentCancelTurnOptions {
+  /** Stop only this running tool call, by the `id` its `tool:start` event
+   *  gave. The turn carries on, and the model is told not to repeat it. */
+  toolCallId?: string;
+  /** Why it is stopped: the `error` of the jobs it cancels, and what the
+   *  model is told when only a tool call is stopped. */
+  reason?: string;
+}
+
+/** Result of `agents.cancelTurn` (venue `agent:cancelTurn`). */
+export interface AgentCancelTurnResult {
+  agentId: string;
+  /** Canonical `<ownerDID>/g/<agentId>` address. */
+  address?: string;
+  sessionId: string;
+  /** Present when one tool call was named. */
+  toolCallId?: string;
+  /** Whether there was a running turn, or tool call, to stop. `false` is not
+   *  an error: nothing was running, or it had just finished. */
+  cancelled: boolean;
+}
+
 export interface AgentRequestResult {
   id: string;
   status: string;
@@ -765,6 +800,10 @@ export interface AgentSessionMessage {
   id?: string;
   name?: string;
   isError?: boolean;
+  /** `true` on an assistant reply that broke off part-way, because its model
+   *  call failed or its turn was stopped; `content` is the text that had
+   *  arrived. Absent on complete replies, and on venues before covia 0.13. */
+  interrupted?: boolean;
   ts?: number;
   source?: string;
   caller?: string;
@@ -914,6 +953,9 @@ export interface AgentCycleEndEvent extends AgentEventEnvelope {
   error?: string;
   tokens?: unknown;
   timeline?: unknown;
+  /** `true` when the cycle was stopped (`agents.cancelTurn`, a suspension);
+   *  `error` then says why. */
+  cancelled?: boolean;
   detail?: { turns: unknown };
 }
 
@@ -928,10 +970,22 @@ export interface AgentInferenceStartEvent extends AgentEventEnvelope {
   depth?: number;
 }
 
+/** The model is still answering (venues from covia 0.13), a few times a
+ *  second at most. */
+export interface AgentInferenceProgressEvent extends AgentEventEnvelope {
+  type: 'inference:progress';
+  /** The whole text of the reply so far: it replaces the previous event's, so
+   *  never append it. Absent while only reasoning, tool calls or keep-alives
+   *  arrive. */
+  content?: string;
+  depth?: number;
+}
+
 export interface AgentInferenceEndEvent extends AgentEventEnvelope {
   type: 'inference:end';
   ms: number;
   model?: string;
+  /** The reply's text; beside `error`, the text that had arrived. */
   content?: unknown;
   toolCalls?: { id: string; name: string }[];
   tokens?: unknown;
@@ -945,6 +999,20 @@ export interface AgentToolStartEvent extends AgentEventEnvelope {
   name: string;
   depth?: number;
   detail: { input: unknown };
+}
+
+/** The operation a running tool call invoked reported progress (venues from
+ *  covia 0.13). */
+export interface AgentToolProgressEvent extends AgentEventEnvelope {
+  type: 'tool:progress';
+  /** The call's id, as its `tool:start` event gave it. */
+  id: string;
+  name: string;
+  /** The operation's own line for a person. */
+  message?: string;
+  depth?: number;
+  /** The whole progress record, `{message, data?}`. Absent with `detail: false`. */
+  detail?: { progress: unknown };
 }
 
 export interface AgentToolResultEvent extends AgentEventEnvelope {
@@ -971,8 +1039,10 @@ export type AgentEvent =
   | AgentCycleStartEvent
   | AgentCycleEndEvent
   | AgentInferenceStartEvent
+  | AgentInferenceProgressEvent
   | AgentInferenceEndEvent
   | AgentToolStartEvent
+  | AgentToolProgressEvent
   | AgentToolResultEvent
   | AgentStatusEvent;
 
