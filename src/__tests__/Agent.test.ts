@@ -17,6 +17,7 @@ function createMockAgents() {
     events: jest.fn(),
     compactSession: jest.fn().mockResolvedValue({ agentId: 'a1', sessionId: 'sess-1', compacted: true }),
     reloadContext: jest.fn().mockResolvedValue({ agentId: 'a1', sessionId: 'sess-1', reloaded: true }),
+    cancelTurn: jest.fn().mockResolvedValue({ agentId: 'a1', sessionId: 'sess-1', cancelled: true }),
     updateSession: jest.fn().mockResolvedValue({ agentId: 'a1', sessionId: 'sess-1', config: {} }),
   };
 }
@@ -257,6 +258,18 @@ describe('session settings on Agent and ChatSession', () => {
     const session = agent.chatSession('sess-9', { sessionConfig: { model: 'm' } });
     await session.send('hi');
     expect(mockAgents.chat).toHaveBeenCalledWith('a1', 'hi', 'sess-9');
+  });
+
+  it('agent.cancelTurn delegates with this agent id (#166)', async () => {
+    expect(await agent.cancelTurn('sess-1', { toolCallId: 'c1', reason: 'stop' })).toMatchObject({ cancelled: true });
+    expect(mockAgents.cancelTurn).toHaveBeenCalledWith('a1', 'sess-1', { toolCallId: 'c1', reason: 'stop' });
+  });
+
+  it('ChatSession.cancelTurn stops its own session\'s turn, and needs an id (#166)', async () => {
+    await expect(agent.chatSession().cancelTurn()).rejects.toThrow(/no id yet/);
+    expect(mockAgents.cancelTurn).not.toHaveBeenCalled();
+    await agent.chatSession('sess-1').cancelTurn({ reason: 'stop' });
+    expect(mockAgents.cancelTurn).toHaveBeenCalledWith('a1', 'sess-1', { reason: 'stop' });
   });
 
   it('ChatSession.updateSettings changes its own session, and needs an id', async () => {
