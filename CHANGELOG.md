@@ -4,7 +4,7 @@ All notable changes to `@covia/covia-sdk` are documented here. The format is
 based on [Keep a Changelog](https://keepachangelog.com/); this package follows
 its own SemVer track (independent of the venue/platform version).
 
-## Unreleased
+## 1.34.0
 
 More of Covia venue 0.13 (#166). Everything here is additive: against older
 venues the new fields and events are absent, and `cancelTurn` throws
