@@ -1,4 +1,6 @@
 import {
+  AgentCancelTurnOptions,
+  AgentCancelTurnResult,
   AgentCompactSessionResult,
   AgentReloadContextResult,
   AgentRequestOptions,
@@ -30,6 +32,7 @@ interface AgentOps {
   message(agentId: string, message: unknown): Promise<AgentMessageResult>;
   chat(agentId: string, message: unknown, sessionId?: string, options?: AgentChatOptions): Promise<AgentChatResult>;
   updateSession(agentId: string, sessionId: string, changes: AgentUpdateSessionChanges): Promise<AgentUpdateSessionResult>;
+  cancelTurn(agentId: string, sessionId: string, options?: AgentCancelTurnOptions): Promise<AgentCancelTurnResult>;
   trigger(agentId: string): Promise<AgentTriggerResult>;
   suspend(agentId: string): Promise<AgentSuspendResult>;
   resume(agentId: string, autoWake?: boolean): Promise<AgentSuspendResult>;
@@ -86,6 +89,11 @@ export class Agent {
   /** Change one of this agent's sessions' own settings. See `AgentManager.updateSession`. */
   async updateSession(sessionId: string, changes: AgentUpdateSessionChanges): Promise<AgentUpdateSessionResult> {
     return this._agents.updateSession(this.id, sessionId, changes);
+  }
+
+  /** Stop the turn running in one of this agent's sessions. See `AgentManager.cancelTurn`. */
+  async cancelTurn(sessionId: string, options?: AgentCancelTurnOptions): Promise<AgentCancelTurnResult> {
+    return this._agents.cancelTurn(this.id, sessionId, options);
   }
 
   async trigger(): Promise<AgentTriggerResult> {
@@ -201,6 +209,11 @@ export class ChatSession {
   /** Change this session's own settings. See `AgentManager.updateSession`. */
   async updateSettings(changes: AgentUpdateSessionChanges): Promise<AgentUpdateSessionResult> {
     return this.agent.updateSession(this.requireSessionId(), changes);
+  }
+
+  /** Stop the turn running in this session. See `AgentManager.cancelTurn`. */
+  async cancelTurn(options?: AgentCancelTurnOptions): Promise<AgentCancelTurnResult> {
+    return this.agent.cancelTurn(this.requireSessionId(), options);
   }
 
   /** Compact this session. See `AgentManager.compactSession`. */

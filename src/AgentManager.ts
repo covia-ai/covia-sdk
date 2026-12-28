@@ -1,4 +1,4 @@
-import { AgentCompactSessionResult, AgentCreateInput, AgentCreateResult, AgentEvent, AgentRequestResult, AgentMessageResult, AgentChatResult, AgentTriggerResult, AgentListResult, AgentDeleteResult, AgentSuspendResult, AgentUpdateInput, AgentInfoResult, AgentForkInput, AgentForkResult, AgentCompleteTaskResult, AgentFailTaskResult, AgentReloadContextResult, AgentRenameSessionResult, AgentChatOptions, AgentRequestOptions, AgentSession, AgentSessionListOptions, AgentSessionMessage, AgentSessionMetadata, AgentSessionNotFoundError, AgentSessionPage, AgentUpdateSessionChanges, AgentUpdateSessionResult, CoviaTimeoutError, GridError, InvokeOptions, OperationRunner, NotFoundError, StatusData, UnsupportedVenueFeatureError, WorkspaceReadResult, WorkspaceSliceResult, WorkspaceCountResult } from './types';
+import { AgentCancelTurnOptions, AgentCancelTurnResult, AgentCompactSessionResult, AgentCreateInput, AgentCreateResult, AgentEvent, AgentRequestResult, AgentMessageResult, AgentChatResult, AgentTriggerResult, AgentListResult, AgentDeleteResult, AgentSuspendResult, AgentUpdateInput, AgentInfoResult, AgentForkInput, AgentForkResult, AgentCompleteTaskResult, AgentFailTaskResult, AgentReloadContextResult, AgentRenameSessionResult, AgentChatOptions, AgentRequestOptions, AgentSession, AgentSessionListOptions, AgentSessionMessage, AgentSessionMetadata, AgentSessionNotFoundError, AgentSessionPage, AgentUpdateSessionChanges, AgentUpdateSessionResult, CoviaTimeoutError, GridError, InvokeOptions, OperationRunner, NotFoundError, StatusData, UnsupportedVenueFeatureError, WorkspaceReadResult, WorkspaceSliceResult, WorkspaceCountResult } from './types';
 import { parseSSEStream } from './Utils';
 import { venueJson, venueStream, VenueRequestContext } from './VenueTransport';
 import { isOperationMissing, ROUTE_MISSING_404 } from './venue-features';
@@ -21,6 +21,10 @@ const UPDATE_SESSION_OP = 'v/ops/agent/update-session';
 const SESSION_SETTINGS_UNSUPPORTED =
   'The connected venue predates session settings (covia 0.13): it would ignore sessionConfig ' +
   'and has no agent:updateSession.';
+
+const CANCEL_TURN_OP = 'v/ops/agent/cancel-turn';
+const CANCEL_TURN_UNSUPPORTED =
+  'The connected venue predates stopping a turn (covia 0.13): it has no agent:cancelTurn.';
 
 const SESSION_ROLES: readonly string[] = ['system', 'user', 'assistant', 'tool'];
 
@@ -321,6 +325,44 @@ export class AgentManager {
     const status = this.venue.lastKnownStatus;
     if (status && status.venueVersion === undefined) {
       throw new UnsupportedVenueFeatureError('session settings', SESSION_SETTINGS_UNSUPPORTED);
+    }
+  }
+
+  /**
+   * Stop the turn an agent is running in one session (venue
+   * `agent:cancelTurn`), without suspending the agent. The request or chat it
+   * was answering ends `CANCELLED`, so a pending `chat()` on the session
+   * rejects. Text the model had already written stays in the transcript,
+   * marked `interrupted`. Messages still queued stay queued.
+   *
+   * With `toolCallId`, only that running tool call is stopped and the turn
+   * carries on. An external agent's calls cannot be stopped one by one.
+   *
+   * Resolves with `cancelled: false`, not an error, when nothing was running.
+   * A chat that is creating its session has not returned the session's id
+   * yet: take it from the `cycle:start` event of `agents.events`.
+   *
+   * @throws {UnsupportedVenueFeatureError} on venues before covia 0.13.
+   */
+  async cancelTurn(
+    agentId: string,
+    sessionId: string,
+    options: AgentCancelTurnOptions = {},
+  ): Promise<AgentCancelTurnResult> {
+    const status = this.venue.lastKnownStatus;
+    if (status && status.venueVersion === undefined) {
+      throw new UnsupportedVenueFeatureError('stopping a turn', CANCEL_TURN_UNSUPPORTED);
+    }
+    const payload: Record<string, unknown> = { agentId, sessionId };
+    if (options.toolCallId !== undefined) payload.toolCallId = options.toolCallId;
+    if (options.reason !== undefined) payload.reason = options.reason;
+    try {
+      return await this.venue.operations.run<AgentCancelTurnResult>(CANCEL_TURN_OP, payload);
+    } catch (e) {
+      if (isOperationMissing(e, CANCEL_TURN_OP)) {
+        throw new UnsupportedVenueFeatureError('stopping a turn', CANCEL_TURN_UNSUPPORTED);
+      }
+      throw e;
     }
   }
 
